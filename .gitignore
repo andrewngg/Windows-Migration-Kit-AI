@@ -1,0 +1,19 @@
+# 运行时生成的文件
+备份_*/
+日志_*.txt
+日志_新机准备_*.txt
+winget-apps.json
+*.log
+PowerShell7_install.log
+
+# 个人旧机产物（不要提交）
+优化执行日志.txt
+WindowsUpdate策略_备份.reg
+应用Win10锁定与系统精简.ps1
+撤销Win10锁定与系统精简.ps1
+恢复Edge启动项与更新任务.ps1
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store
