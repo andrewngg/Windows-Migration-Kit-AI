@@ -1,13 +1,14 @@
 ﻿<#
-  Windows 10 / 11 一键精简优化（通用版） v2.0
+  Windows 10 / 11 一键精简优化（通用版） v2.1
   ------------------------------------------------------------
   用法：
     1) 双击 Windows_Optimize.cmd（推荐，会自动请求管理员权限）
     2) 或在管理员 PowerShell 中运行：
          powershell -NoProfile -ExecutionPolicy Bypass -File .\Windows_Optimize.ps1
   菜单说明：
-    A        = 执行全部项目（Win10 与 Win11 通用项 + 当前系统专属项）
-    1,3,5-8  = 只执行指定编号
+    A        = 执行常规项（1–14：Win10/Win11 通用项 + 当前系统专属项）
+    E        = 执行进阶项（15–21：更激进但可撤销的选项，默认不随 A 执行）
+    1,3,5-8  = 只执行指定编号（进阶项也可按编号单独执行）
     I        = 查看每一项的详细作用解释
     U        = 用最近一次备份一键撤销
     Q        = 退出
@@ -37,6 +38,7 @@ $Script:SvcBackup = @{}
 $Script:TaskBackup = @{}
 $Script:RemovedApps = New-Object System.Collections.ArrayList
 $Script:CreatedKeys = New-Object System.Collections.ArrayList
+$Script:ExtraBackup = New-Object System.Collections.ArrayList
 $Script:SkipConfirm = $false
 $Script:Quiet = $false
 
@@ -174,6 +176,7 @@ function Save-Backup {
         Services     = @($Script:SvcBackup.Values)
         Tasks        = @($Script:TaskBackup.Values)
         RemovedApps  = @($Script:RemovedApps)
+        Extras       = @($Script:ExtraBackup)
     }
     $bj = Join-Path $Script:BackupDir 'backup.json'
     ($data | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $bj -Encoding UTF8
@@ -468,6 +471,123 @@ $Items = @(
             Set-RegVal -Path 'HKCU:\SOFTWARE\Microsoft\Siuf\Rules' -Name 'NumberOfSIUFInPeriod' -Value 0 -Type DWord
             Write-Log '已关闭广告 ID/推广通知/个性化体验/反馈邀请' 'Green'
         }
+    },
+    [PSCustomObject]@{
+        Id = 15; Cat = '进阶·还原'; IsAdv = $true; Name = '关闭系统还原，并禁用卷影复制服务（VSS）'; OS = 'All'
+        Lines = @(
+            '注册表 DisableSR=1 关闭系统保护（不再自动创建还原点），并禁用卷影复制服务 VSS 与系统还原计划任务；',
+            '作用：省掉还原点占用的磁盘空间和后台快照写入；已经存在的还原点不会自动删除（可在“系统属性→系统保护→配置→删除”里手动清）。',
+            '代价：以后驱动或更新装坏了不能再用系统还原回滚；建议装完驱动后再执行。可撤销（撤销后需重启生效）。'
+        )
+        Run = {
+            Set-RegVal -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Name 'DisableSR' -Value 1 -Type DWord
+            Disable-Services -Names @('VSS')
+            Disable-TaskSafe -TaskPath '\Microsoft\Windows\SystemRestore\' -TaskName 'SR'
+            Write-Log '已关闭系统还原并禁用卷影复制服务' 'Green'
+        }
+    },
+    [PSCustomObject]@{
+        Id = 16; Cat = '进阶·磁盘'; IsAdv = $true; Name = '关闭休眠，删除 hiberfil.sys 释放磁盘空间'; OS = 'All'
+        Lines = @(
+            '执行 powercfg /hibernate off：关闭休眠、删除系统盘根目录的 hiberfil.sys（大小约等于物理内存的 40%–80%）；',
+            '作用：16GB 内存的电脑通常可释放 6GB 左右磁盘；',
+            '代价：失去“休眠”和依赖它的“快速启动”（SSD 上开机速度基本不受影响）。可撤销（撤销会重新创建 hiberfil.sys）。'
+        )
+        Run = {
+            $hi = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name 'HibernateEnabled' -ErrorAction SilentlyContinue
+            $wasOn = ($hi -and ([int]$hi.HibernateEnabled -eq 1))
+            if (-not $wasOn) { Write-Log '休眠当前已是关闭状态，跳过' 'DarkGray'; return }
+            & powercfg.exe /hibernate off | Out-Null
+            Start-Sleep -Milliseconds 800
+            $after = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name 'HibernateEnabled' -ErrorAction SilentlyContinue
+            if ($after -and ([int]$after.HibernateEnabled -eq 1)) { Write-Log '关闭休眠失败（请确认以管理员身份运行）' 'Red'; return }
+            [void]$Script:ExtraBackup.Add('hibernate_was_on')
+            Write-Log '已关闭休眠，hiberfil.sys 已删除' 'Green'
+        }
+    },
+    [PSCustomObject]@{
+        Id = 17; Cat = '进阶·游戏'; IsAdv = $true; Name = '禁用 Xbox 系列后台服务（不玩 Xbox/Game Pass 时可选）'; OS = 'All'
+        Lines = @(
+            '禁用 XblAuthManager（Xbox Live 身份验证）、XblGameSave（Xbox 云存档）、XboxGipSvc（Xbox 配件管理）、XboxNetApiSvc（Xbox 网络）；',
+            '作用：不玩游戏或不用微软商店游戏时，少几个常驻/按需启动服务；',
+            '代价：Xbox 应用登录、手柄/微软商店游戏联机、Game Pass 可能异常；不存在的服务自动跳过。可撤销。'
+        )
+        Run = {
+            Disable-Services -Names @('XblAuthManager','XblGameSave','XboxGipSvc','XboxNetApiSvc')
+        }
+    },
+    [PSCustomObject]@{
+        Id = 18; Cat = '进阶·应用'; IsAdv = $true; Name = '卸载 OneDrive 并结束其后台进程'; OS = 'All'
+        Lines = @(
+            '结束正在运行的 OneDrive 进程，并调用系统自带的 OneDriveSetup.exe /uninstall 卸载 OneDrive 客户端；',
+            '作用：少一个常驻同步进程，文件资源管理器侧边栏更干净；',
+            '注意：不会删除“文档”下已有的 OneDrive 文件夹里的个人文件；若开启了“备份/同步”，卸载后个人文件不再自动同步到云端；',
+            '可撤销：卸载无法自动恢复，需要到微软官网重新下载安装 OneDrive（如本就未安装会自动跳过）。'
+        )
+        Run = {
+            $proc = Get-Process -Name 'OneDrive' -ErrorAction SilentlyContinue
+            if ($proc) { $proc | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+            $cands = @(
+                (Join-Path $env:SystemRoot 'SysWOW64\OneDriveSetup.exe'),
+                (Join-Path $env:SystemRoot 'System32\OneDriveSetup.exe')
+            )
+            $setup = $cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            $exe = Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive\OneDrive.exe'
+            if (-not (Test-Path -LiteralPath $exe) -and -not $proc) { Write-Log '未发现已安装的 OneDrive，跳过' 'DarkGray'; return }
+            if ($setup) {
+                Start-Process -FilePath $setup -ArgumentList '/uninstall' -Wait -WindowStyle Hidden
+                [void]$Script:ExtraBackup.Add('onedrive_was_installed')
+                Write-Log '已卸载 OneDrive（个人文件未被删除）' 'Green'
+            } else {
+                Write-Log '找到 OneDrive 进程/文件但未找到卸载程序 OneDriveSetup.exe，请在“应用和功能”里手动卸载' 'Yellow'
+            }
+        }
+    },
+    [PSCustomObject]@{
+        Id = 19; Cat = '进阶·界面'; IsAdv = $true; Name = '关闭任务栏“资讯和兴趣”、锁屏与通知中心（操作中心）'; OS = 'All'
+        Lines = @(
+            '任务栏“资讯和兴趣”源关闭（ShellFeedsTaskbarViewMode=2、ShellFeedsTaskbarContentUpdateMode=0）；',
+            '组策略 NoLockScreen=1 关闭锁屏界面（直接进登录/桌面），DisableNotificationCenter=1 关闭右侧通知中心与操作中心弹窗；',
+            '作用：少任务栏新闻流和弹窗打扰，少一点后台联网；',
+            '代价：看不到右下角通知汇总（开始菜单磁贴/应用提示仍可正常用）；资源管理器重启或注销后完全生效。可撤销。'
+        )
+        Run = {
+            $f = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Feeds'
+            Set-RegVal -Path $f -Name 'ShellFeedsTaskbarViewMode' -Value 2 -Type DWord
+            Set-RegVal -Path $f -Name 'ShellFeedsTaskbarContentUpdateMode' -Value 0 -Type DWord
+            Set-RegVal -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Name 'NoLockScreen' -Value 1 -Type DWord
+            Set-RegVal -Path 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' -Name 'DisableNotificationCenter' -Value 1 -Type DWord
+            Write-Log '已关闭资讯和兴趣源、锁屏与通知中心（注销/重启资源管理器后完全生效）' 'Green'
+        }
+    },
+    [PSCustomObject]@{
+        Id = 20; Cat = '进阶·性能'; IsAdv = $true; Name = '视觉效果设为“最佳性能”（关闭窗口动画、阴影、透明效果）'; OS = 'All'
+        Lines = @(
+            '写入 VisualFXSetting=2（调整为最佳性能）与对应的 UserPreferencesMask，并关闭窗口最小化/最大化动画（MinAnimate=0）；',
+            '作用：减少窗口动画、阴影、淡入淡出等 DWM 渲染开销，界面点击响应更直接；',
+            '代价：界面观感变朴素（方框、无动画）；需要注销或重启资源管理器后完全生效。可撤销（在 系统属性→性能选项 里也能改回）。'
+        )
+        Run = {
+            Set-RegVal -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' -Name 'VisualFXSetting' -Value 2 -Type DWord
+            Set-RegVal -Path 'HKCU:\Control Panel\Desktop' -Name 'UserPreferencesMask' -Value ([byte[]](0x90,0x12,0x03,0x80,0x10,0x00,0x00,0x00)) -Type Binary
+            Set-RegVal -Path 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'MinAnimate' -Value '0' -Type String
+            Write-Log '已设置视觉效果为最佳性能（注销后完全生效）' 'Green'
+        }
+    },
+    [PSCustomObject]@{
+        Id = 21; Cat = '进阶·应用'; IsAdv = $true; Name = '卸载品牌预装推广应用（HP / Lenovo / Dell / 华硕，匹配到才卸载）'; OS = 'All'
+        Lines = @(
+            '按应用包名白名单匹配并卸载：HP Support Assistant / HP PC 硬件诊断 / HP Privacy Settings / HP Enhanced Lighting / HP Notifications / myHP / HP JumpStarts / HP Audio Center；',
+            'Lenovo Companion / Lenovo Vantage / Lenovo PC Manager；Dell SupportAssist / Dell Customer Connect / Dell Digital Delivery；MyASUS / Armoury Crate（含 SE）；',
+            '作用：清掉品牌预装的推广/助手类 Appx，少后台常驻与弹窗；没有匹配到的品牌会自动跳过；',
+            '保留：品牌热键/驱动控制中心类 Win32 程序不动；McAfee 等桌面软件请在“应用和功能”里手动卸载。卸载的应用可在 Microsoft Store 重装。'
+        )
+        Run = {
+            $rx = '^(AD2F1837\.(HPSupportAssistant|HPPCHardwareDiagnosticsWindows|HPPrivacySettings|HPEnhancedLighting|HPNotifications|myHP|HPJumpStarts|HPAudioCenter)|E046963F\.(LenovoCompanion|LenovoVantage|LenovoPCManager)|DellInc\.(DellSupportAssistforPCs|DellCustomerConnect|DellDigitalDelivery)|B9ECED6F\.(MyASUS|ArmouryCrate|ArmouryCrateSE))$'
+            $names = @(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $rx } | Select-Object -ExpandProperty Name -Unique)
+            if ($names.Count -eq 0) { Write-Log '未发现匹配的品牌预装应用，跳过' 'DarkGray'; return }
+            Remove-PreinstalledApps -Names $names
+        }
     }
 )
 
@@ -477,11 +597,13 @@ function Show-Items {
     Write-Host ''
     Write-Host ('==================== Windows 10/11 一键精简优化（通用版） ====================') -ForegroundColor Cyan
     Write-Host ('  当前系统: ' + $osInfo.Caption + ' | Build ' + $osBuild + ' | 识别为: ' + $OSKind + ' | 锁定目标: ' + $PinVersion) -ForegroundColor DarkCyan
-    Write-Host '  编号  分类    项目'
-    foreach ($it in $Items) { Write-Host ('  {0,-4} [{1}] {2}' -f $it.Id, $it.Cat, $it.Name) }
+    Write-Host '  编号  分类          项目'
+    foreach ($it in @($Items | Where-Object { -not $_.IsAdv })) { Write-Host ('  {0,-4} [{1}] {2}' -f $it.Id, $it.Cat, $it.Name) }
+    Write-Host '  --------------- 进阶项（更激进但可撤销；默认不随 A 执行，输入编号或 E 执行） ---------------' -ForegroundColor DarkYellow
+    foreach ($it in @($Items | Where-Object { $_.IsAdv })) { Write-Host ('  {0,-4} [{1}] {2}' -f $it.Id, $it.Cat, $it.Name) -ForegroundColor DarkYellow }
     Write-Host '------------------------------------------------------------------------------'
     Write-Host '  标“(仅 Win11)”的项目在 Win10 上会自动跳过。'
-    Write-Host '  A=全部执行   1,3,5-8=只执行这些   I=每项详细作用   U=撤销上次   Q=退出'
+    Write-Host '  A=执行常规项(1-14)   E=执行进阶项(15-21)   1,3,5-8=只执行这些   I=详细作用   U=撤销上次   Q=退出'
     Write-Host ''
 }
 
@@ -616,6 +738,15 @@ function Invoke-Undo {
     if (@($bk.RemovedApps).Count -gt 0) {
         Write-Host ('已卸载的预装应用无法自动恢复，可在 Microsoft Store 搜索名称重新安装: ' + (@($bk.RemovedApps) -join ', ')) -ForegroundColor Yellow
     }
+    foreach ($x in @($bk.Extras)) {
+        if ($x -eq 'hibernate_was_on') {
+            & powercfg.exe /hibernate on | Out-Null
+            Write-Host '已重新开启休眠（hiberfil.sys 会重新创建）' -ForegroundColor Green
+            $ok++
+        } elseif ($x -eq 'onedrive_was_installed') {
+            Write-Host 'OneDrive 已卸载无法自动恢复，需要时请到微软官网重新下载安装' -ForegroundColor Yellow
+        }
+    }
     Write-Host ("撤销完成：成功 {0} 处，失败 {1} 处。服务和计划任务可能需要注销或重启后完全生效。" -f $ok, $fail) -ForegroundColor Cyan
 }
 
@@ -661,13 +792,19 @@ while ($true) {
         continue
     }
     elseif ($inp -match '^[Aa]$') {
-        $ids = @($Items | ForEach-Object { $_.Id })
+        $ids = @($Items | Where-Object { -not $_.IsAdv } | ForEach-Object { $_.Id })
+        Invoke-Selected -Ids $ids
+        Read-Host '按回车返回菜单' | Out-Null
+    }
+    elseif ($inp -match '^[Ee]$') {
+        $ids = @($Items | Where-Object { $_.IsAdv } | ForEach-Object { $_.Id })
+        Write-Host '注意：进阶项更激进（关闭系统还原/休眠/Xbox 服务/OneDrive/锁屏与通知中心/视觉效果最佳性能/品牌预装应用），每项说明见上方或按 I 查看。' -ForegroundColor DarkYellow
         Invoke-Selected -Ids $ids
         Read-Host '按回车返回菜单' | Out-Null
     }
     else {
         $ids = ConvertTo-Ids -Text $inp
-        if (@($ids).Count -eq 0) { Write-Host '输入无效，请输入 A、编号(如 1,3,5-8)、I、U 或 Q。' -ForegroundColor Yellow; continue }
+        if (@($ids).Count -eq 0) { Write-Host '输入无效，请输入 A、E、编号(如 1,3,15-18)、I、U 或 Q。' -ForegroundColor Yellow; continue }
         Invoke-Selected -Ids $ids
         Read-Host '按回车返回菜单' | Out-Null
     }
