@@ -18,7 +18,8 @@
 #>
 param(
     [switch]$Check,
-    [switch]$SkipWinget
+    [switch]$SkipWinget,
+    [switch]$NoPause
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -101,13 +102,14 @@ if ($Check) {
 if (-not (Test-Admin)) {
     $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`""
     if ($SkipWinget) { $argLine += ' -SkipWinget' }
+    if ($NoPause) { $argLine += ' -NoPause' }
     try { Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argLine | Out-Null; exit 0 }
     catch { Write-Host '未获得管理员权限，已取消。' -ForegroundColor Red; Read-Host '按回车退出' | Out-Null; exit 1 }
 }
 
 function Finish {
     param([int]$code = 0)
-    if ($Host.Name -eq 'ConsoleHost') { Read-Host '按回车退出' | Out-Null }
+    if ($Host.Name -eq 'ConsoleHost' -and -not $NoPause) { Read-Host '按回车退出' | Out-Null }
     exit $code
 }
 
